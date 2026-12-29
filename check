@@ -1,0 +1,21 @@
+#!/bin/sh
+# Build the deployable image and run the isolated offline test suite.
+# The test stage adds full /usr/bin/ffmpeg only for generating and checking test clips.
+set -eu
+cd "$(dirname "$0")"
+image=reolink-doorbell-protect:local
+platform=""
+if [ -n "${PLATFORM:-}" ]; then platform="--platform=$PLATFORM"; fi
+docker compose --env-file .env.example config -q
+docker build $platform -q -t "$image" .
+docker build $platform -q --target tests -t "$image-tests" .
+docker run --rm $platform --network none --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges --tmpfs /tmp:size=192m,mode=1777 \
+    -v "$PWD/tests:/fake:ro" \
+    -v "$PWD/tests/test_lab.py:/app/test_lab.py:ro" \
+    -v "$PWD/tests/test_settings.py:/app/test_settings.py:ro" \
+    -v "$PWD/tests/test_regressions.py:/app/test_regressions.py:ro" \
+    -v "$PWD/tests/test_talkback.py:/app/test_talkback.py:ro" \
+    -v "$PWD/tests/test_bridge.py:/app/test_bridge.py:ro" \
+    -e PYTHONPATH=/fake --entrypoint sh "$image-tests" \
+    -ec 'python3 -m unittest test_settings test_regressions && python3 test_talkback.py && PATH=/usr/bin:$PATH python3 test_bridge.py'

@@ -1,0 +1,38 @@
+services:
+  doorbell:
+    build: .
+    image: reolink-doorbell-bridge:local
+    restart: on-failure:3
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    networks:
+      cameras:
+        ipv4_address: ${BRIDGE_IP:?choose an unused IP}
+    environment:
+      NVR_HOST: ${NVR_HOST:?Protect IPv4 required}
+      BRIDGE_IP: ${BRIDGE_IP}
+      BRIDGE_NAME: ${BRIDGE_NAME:-Front Door}
+      REOLINK_HOST: ${REOLINK_HOST:?camera IPv4 required}
+      REOLINK_USER: ${REOLINK_USER:?camera user required}
+      REOLINK_PASSWORD: ${REOLINK_PASSWORD:-}
+      CAMERA_SHA256: ${CAMERA_SHA256:-}
+      CAMERA_CONTROL: ${CAMERA_CONTROL:-false}
+      TALKBACK: ${TALKBACK:-true}
+      CAMERA_PORT: ${CAMERA_PORT:-443}
+      RTSP_PORT: ${RTSP_PORT:-554}
+    volumes:
+      - identity:/state
+    logging:
+      driver: local
+      options: {max-size: 4m, max-file: "3"}
+
+networks:
+  cameras:
+    external: true
+    name: ${UNRAID_NETWORK:-br0}
+volumes:
+  identity: {}
