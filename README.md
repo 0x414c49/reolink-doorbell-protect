@@ -34,13 +34,39 @@ See [docs/architecture.md](docs/architecture.md) for ports, security, and `/stat
 - Existing Docker LAN network (for example, `br0` on Unraid) on the same discovery network as the controller.
 - One unused static IPv4 address outside DHCP per camera.
 
-## Setup
+## Setup on Unraid (Native XML Template)
+
+1. Open the Unraid terminal.
+2. Create the persistent state folder owned by UID `10001:10001`:
+
+```bash
+mkdir -p /mnt/user/appdata/reolink-doorbell-protect/state
+chown 10001:10001 /mnt/user/appdata/reolink-doorbell-protect/state
+chmod 700 /mnt/user/appdata/reolink-doorbell-protect/state
+```
+
+3. Download the Unraid template:
+
+```bash
+wget -O /boot/config/plugins/dockerMan/templates-user/my-reolink-doorbell-protect.xml \
+  https://raw.githubusercontent.com/0x414c49/reolink-doorbell-protect/main/unraid/reolink-doorbell-protect.xml
+```
+
+4. Open **Unraid GUI → Docker → Add Container**.
+5. Select **reolink-doorbell-protect** from the **Template** dropdown.
+6. Set **Network Type** to `Custom : br0` (or your camera VLAN) and set **Fixed IP address** to your unused static IPv4 address.
+7. Fill in `NVR_HOST`, `BRIDGE_IP` (same as Fixed IP), `REOLINK_HOST`, `REOLINK_USER`, and `REOLINK_PASSWORD`.
+8. Click **Apply** to pull `ghcr.io/0x414c49/reolink-doorbell-protect:latest` and start the container.
+9. Open **UniFi Protect → Devices** within 5 minutes and adopt the Doorbell Lite.
+
+> **Note:** Discovery (`UDP 10001`) and pairing (`HTTPS 443`) accept traffic from `NVR_HOST` only and close permanently after adoption. If the 5-minute window expires, restart the container.
+
+## Setup with Docker Compose
 
 1. Copy `.env.example` to `.env`.
 2. Set `NVR_HOST`, `BRIDGE_IP`, `REOLINK_HOST`, `REOLINK_USER`, `BRIDGE_NAME`, and `UNRAID_NETWORK` in `.env`.
 3. Do not store the camera password in `.env`.
-4. Set `CAMERA_SHA256` to the camera HTTPS certificate SHA-256 fingerprint, or leave it blank to pin on first use on a trusted LAN.
-5. Start the container and supply the camera password:
+4. Start the container and supply the camera password:
 
 ```bash
 read -rs -p 'Camera password: ' REOLINK_PASSWORD
@@ -50,12 +76,7 @@ unset REOLINK_PASSWORD
 docker compose -p front-door logs -f --tail=50
 ```
 
-6. Open **UniFi Protect → Devices** within 5 minutes and adopt the Doorbell Lite.
-7. If the 5-minute window expires, run `docker compose -p front-door start`.
-
-> **Note:** Discovery (`UDP 10001`) and pairing (`HTTPS 443`) accept traffic from `NVR_HOST` only and close permanently after adoption.
-
-### Secret File Option
+### Secret File Option (Compose)
 
 Use a secret file readable by UID `10001` instead of an environment variable:
 
