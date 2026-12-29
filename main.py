@@ -237,7 +237,12 @@ async def control(session,tls,token,camera):
     seq = 0
     writes = asyncio.Queue(32)
     snapshots = asyncio.Queue(8)
-    settings = Settings(camera, os.getenv("CAMERA_CONTROL","false").lower()=="true")
+    settings = Settings(
+        camera,
+        os.getenv("CAMERA_CONTROL","false").lower()=="true",
+        sync_masks=os.getenv("SYNC_MASKS","false").lower()=="true",
+        sync_zones=os.getenv("SYNC_ZONES","false").lower()=="true",
+    )
     pictures = Pictures(camera)
     async def worker(queue):
         while True:

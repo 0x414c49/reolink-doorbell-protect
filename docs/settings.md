@@ -21,11 +21,19 @@ Settings synchronization is deliberately **one-way (UniFi Protect → Reolink)**
 | `ChangeIspSettings` → `irLedMode` (`"auto"`, `"off"`) | `GetIrLights` / `SetIrLights` (`state`) | Maps `"auto"` → `"Auto"`, `"off"` → `"Off"`. Independent of camera day/night color filter (`SetIsp.dayNight`). | Yes |
 | `ChangeSoundLedSettings` → `ledFaceEnabled` / `ledEnabled` (`0`/`1` or `bool`) | `GetPowerLed` / `SetPowerLed` (`eDoorbellLightState`) | Maps enabled → `"On"` (on at night), disabled → `"KeepOff"` (stay off), while preserving the generic `state` field. | Yes |
 | `ChangeAnalyticsSettings` → `sensitivity` (`0–100`) | `GetMdAlarm` / `SetMdAlarm` | Inverted scale (`50 - round(v * 49 / 100)`). Applied only when the camera uses a single full-day (`00:00–23:59`) schedule slot. | Yes |
+| `ChangeIspSettings` / `ChangeAnalyticsSettings` → `privacyZones` / `masks` | `GetMask` / `SetMask` | Converts each polygon (`0..1000` or `0..1`) to its conservative axis-aligned bounding box scaled to the camera's `screen.{width,height}` (never under-masks). **Refuses writes if > 4 zones** rather than silently dropping a mask. `0` zones disables masking. | Yes + `SYNC_MASKS=true` |
+| `ChangeAnalyticsSettings` → `motionZones` / `zones` | `GetMdAlarm` / `SetMdAlarm` (`scope.table`) | Rasterizes the union of Protect inclusion polygons onto the camera's reported `cols × rows` grid (`'1'` = active, `'0'` = excluded) while preserving existing schedules/sensitivity. Empty zone lists are ignored. | Yes + `SYNC_ZONES=true` |
+
+---
+
+## Verification Notes for `SYNC_MASKS` and `SYNC_ZONES`
+
+- **Privacy masks (`SYNC_MASKS=true`):** After enabling and drawing a test mask in Protect, visually verify that the black rectangle appears on the main stream, sub stream, **and** snapshots before relying on it for privacy.
+- **Motion zones (`SYNC_ZONES=true`):** Verify on your camera that the painted active cells in Reolink's motion zone grid match the region drawn in Protect (especially if mirror or flip is enabled on the camera).
 
 ---
 
 ## Intentional Non-Goals
 
 - **No two-way (Reolink → Protect) sync:** Protect's camera protocol treats Protect as the source of truth and has no camera-initiated settings push; pushing changes back would require Protect admin API credentials and introduce rounding/reconnect feedback loops.
-- **No privacy masks:** Reolink privacy masks are limited to a small number of axis-aligned rectangles, whereas Protect uses arbitrary polygons. Do **not** rely on Protect privacy zones to mask video from this bridge.
-- **No spatial motion zones, remote reboot, firmware updates, or encoder changes (`SetEnc`):** Omitted to avoid corrupting active RTSP streams or camera schedules.
+- **No remote reboot, firmware updates, or encoder changes (`SetEnc`):** Omitted to avoid disrupting active RTSP streams or camera availability.

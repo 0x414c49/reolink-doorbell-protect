@@ -20,7 +20,7 @@ import aiohttp
 
 
 _API_PATH = "/cgi-bin/api.cgi"
-_SETTINGS = frozenset({"PowerLed", "IrLights", "Image", "Isp", "MdAlarm", "AiAlarm"})
+_SETTINGS = frozenset({"PowerLed", "IrLights", "Image", "Isp", "MdAlarm", "AiAlarm", "Mask"})
 _RETRIES = 2
 
 

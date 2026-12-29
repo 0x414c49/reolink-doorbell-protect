@@ -95,7 +95,10 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.errors = {}
         self.values = dict(IrLights=dict(state="Auto"),
-            Image=dict(channel=0, bright=0, contrast=90, saturation=40, hue=60, sharpen=10))
+            Image=dict(channel=0, bright=0, contrast=90, saturation=40, hue=60, sharpen=10),
+            Mask=dict(channel=0, enable=0, area=[]),
+            MdAlarm=dict(channel=0, sens=[dict(beginHour=0, beginMin=0, endHour=23, endMin=59, sensitivity=25)],
+                         newSens=dict(sensDef=25, sens=[]), scope=dict(cols=4, rows=4, table="1" * 16)))
         self.snap_started, self.release = asyncio.Event(), asyncio.Event()
         self.release.set()
         self.active = self.peak = 0
@@ -217,3 +220,25 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
             self.errors["SetImage"] = [(code,"denied")]
             with self.assertRaises(PermissionError):
                 await self.cam.set("SetImage","Image",self.values["Image"])
+
+    async def test_masks_and_zones_end_to_end(self):
+        s = Settings(self.cam, True, sync_masks=True, sync_zones=True)
+        # Masks: seed empty, apply 2 zones (1 normalized 0..1, 1 0..1000)
+        await s.handle("ChangeIspSettings", {"privacyZones": []})
+        await s.handle("ChangeIspSettings", {"privacyZones": [
+            {"coordinates": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]]},
+            {"coord": [500, 500, 1000, 500, 1000, 1000, 500, 1000]},
+        ]})
+        self.assertEqual(self.values["Mask"]["enable"], 1)
+        self.assertEqual(len(self.values["Mask"]["area"]), 2)
+        # Zones: seed full, apply disjoint top-left + bottom-right quadrants
+        await s.handle("ChangeAnalyticsSettings", {
+            "motionZones": [{"coord": [0, 0, 1000, 0, 1000, 1000, 0, 1000]}]
+        })
+        await s.handle("ChangeAnalyticsSettings", {
+            "motionZones": [
+                {"coord": [0, 0, 500, 0, 500, 500, 0, 500]},
+                {"coord": [500, 500, 1000, 500, 1000, 1000, 500, 1000]},
+            ]
+        })
+        self.assertEqual(self.values["MdAlarm"]["scope"]["table"], "1100110000110011")

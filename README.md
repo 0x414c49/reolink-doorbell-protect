@@ -133,8 +133,10 @@ REOLINK_PASSWORD_FILE=/path/to/secret \
 | IR Auto / Off | `GetIrLights` / `SetIrLights` | Requires `CAMERA_CONTROL=true`; independent of day/night |
 | Doorbell face LED | `GetPowerLed` / `SetPowerLed` | Requires `CAMERA_CONTROL=true`; preserves status LED |
 | Motion sensitivity | `GetMdAlarm` / `SetMdAlarm` | Requires `CAMERA_CONTROL=true`; inverted scale, single full-day schedule |
+| Privacy masks *(opt-in)* | `GetMask` / `SetMask` | Requires `CAMERA_CONTROL=true` + `SYNC_MASKS=true`; conservative bounding boxes, max 4 masks (refuses > 4) |
+| Motion zones *(opt-in)* | `GetMdAlarm` / `SetMdAlarm` | Requires `CAMERA_CONTROL=true` + `SYNC_ZONES=true`; polygon union rasterized to camera's `cols×rows` grid |
 
-Privacy masks, spatial motion zones, remote reboot, and encoder changes are intentionally **not** synced. See [docs/settings.md](docs/settings.md) for details.
+Remote reboot, firmware updates, and encoder changes are intentionally **not** synced. See [docs/settings.md](docs/settings.md) for details and verification notes before enabling `SYNC_MASKS` or `SYNC_ZONES`.
 
 ---
 
