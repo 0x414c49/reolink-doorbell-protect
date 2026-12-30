@@ -168,6 +168,11 @@ class Camera:
                     body.extend(chunk)
                     if len(body) > 1024 * 1024:
                         raise CameraError("camera JSON exceeded size limit")
+        except asyncio.CancelledError:
+            # Only a dispatched Login may have consumed a camera session.
+            if cmd == "Login":
+                self._login_retry_at = asyncio.get_running_loop().time() + 15
+            raise
         except CameraError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError):
@@ -189,7 +194,7 @@ class Camera:
     async def _logout(self):
         if self._token:
             try:
-                await asyncio.wait_for(self._post("Logout", {}, self._token), 3)
+                await asyncio.wait_for(self._post("Logout", {}, self._token), 1.5)
             except (CameraError, asyncio.TimeoutError):
                 pass
             self._token = None
@@ -211,6 +216,8 @@ class Camera:
                     error = result.get("error") or {}
                     detail = str(error.get("detail", "")).lower() if isinstance(error, dict) else ""
                     rsp = error.get("rspCode") if isinstance(error, dict) else None
+                    if rsp in (-5, -8, -12, -13) and "locked" not in detail:
+                        raise CameraError("camera login temporarily unavailable")
                     refused = any(s in detail for s in ("invalid user", "user unexist", "password wrong",
                                   "login failed", "login deny", "locked", "wrong password", "invalid password"))
                     if refused or (rsp == -7 and any(s in detail for s in ("password", "credential", "login denied"))):
@@ -225,7 +232,7 @@ class Camera:
             except CameraError:
                 # Do not replay ambiguous login attempts; throttle later caller attempts.
                 self._login_failures += 1
-                self._login_retry_at = now + min(120.0, 15 * 2.0 ** min(self._login_failures - 1, 3))
+                self._login_retry_at = asyncio.get_running_loop().time() + min(120.0, 15 * 2.0 ** min(self._login_failures - 1, 3))
                 raise
             self._token = token
             lease = token_data.get("leaseTime", 3600)
@@ -350,6 +357,6 @@ class Camera:
             raise ValueError("only camera channel 0 is supported")
         result = await self._request(cmd, {key: dict(data)}, retries=0)
         value = result.get("value")
-        if value is not None and (not isinstance(value, dict) or value.get("rspCode",200) != 200):
+        if not isinstance(value, dict) or value.get("rspCode") != 200:
             raise CameraError("camera returned invalid settings acknowledgement")
 

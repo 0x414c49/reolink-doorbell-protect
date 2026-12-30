@@ -17,8 +17,8 @@
 | `camera.py` | Authenticated HTTPS client for Reolink `/cgi-bin/api.cgi`. Performs credential-free TLS handshake to enforce SHA-256 certificate pinning before sending credentials; handles session login/logout, lease renewal, serialized JSON requests, independent snapshot slot, and transient vs. credential error classification. |
 | `events.py` | Polls `GetEvents` at ~2 Hz and drives Protect event state machines: `visitor` → `MCUEventMessage` (rearms only on observed release), `people`/`vehicle`/`dog_cat` → `EventSmartDetect` (filtered locally by Protect's enabled classes), and `md` → `EventAnalytics`. |
 | `settings.py` | One-way Protect → Reolink translation with local smart-detect filtering, per-field baseline replay guard, read-modify-write, readback verification, and permission-denial latching. |
-| `media.py` | Manages at most two RTSP TCP sessions (`Preview_01_main` for `video1`, `Preview_01_sub` shared across `video2` and `video3`), rebases FLV timestamps per viewer, synthesizes silent 16 kHz AAC if camera audio is absent, and emits `onMetaData`, `onClockSync`, and `onMpma`. |
-| `talkback.py` | Controller-IP-filtered UDP `7004` listener, on-demand FFmpeg ADTS AAC → 8 kHz mono G.711 μ-law converter, and pure-asyncio ONVIF RTSP backchannel client with Digest auth, 1024-byte tail padding, and 3-second idle `TEARDOWN`. |
+| `media.py` | Manages at most two RTSP TCP sessions (`Preview_01_main` for `video1`, `Preview_01_sub` shared across `video2` and `video3`), rebases FLV timestamps per viewer, restarts viewers on changed codec headers, reopens the input after large timestamp rollbacks, synthesizes silent 16 kHz AAC if camera audio is absent, and emits `onMetaData`, `onClockSync`, and `onMpma`. |
+| `talkback.py` | Controller-IP-filtered UDP `7004` listener, on-demand FFmpeg ADTS AAC → 8 kHz mono G.711 μ-law converter, and pure-asyncio ONVIF RTSP backchannel client with Digest auth, 1024-byte tail padding, and 3-second idle `TEARDOWN`. A read-only DESCRIBE checks the speaker profile. Silence from the camera during playback does not end the call. |
 
 ---
 
@@ -42,7 +42,7 @@ After adoption completes, **no TCP ports listen on the bridge container**. All P
 |---|---|---|---|
 | Camera video & mic IN | Bridge → Camera `RTSP 554` | Plain TCP | RTSP Digest (MD5); credentials passed via stdin `pipe:0` (never in `argv`) |
 | Protect video & mic OUT | Bridge → Protect `TCP 7550–7552` | Plain TCP | Per-session `streamName` negotiated over `wss://7442` |
-| Protect talkback IN | Protect → Bridge `UDP 7004` | Plain UDP | Source IP `== NVR_HOST` + ADTS sync check (no cryptographic auth) |
+| Protect talkback IN | Protect → Bridge `UDP 7004` | Plain UDP | Source IP `== NVR_HOST` + ADTS sync and frame-length checks (no cryptographic auth) |
 | Camera talkback OUT | Bridge → Camera `RTSP 554` | Plain TCP | RTSP Digest (MD5; refuses `Basic` when `Digest` is offered) |
 
 This matches the native protocol behavior of both UniFi Protect cameras and stock Reolink cameras. Place Protect, the bridge container's IP, and the camera on a **dedicated, isolated camera VLAN** with firewall rules restricting traffic to the ports above.

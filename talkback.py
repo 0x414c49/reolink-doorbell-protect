@@ -114,13 +114,14 @@ class RtspBackchannel:
             "qop": fields.get("qop", ""),
         }
 
-    async def _read_response(self) -> tuple[int, dict, bytes]:
+    async def _read_response(self, *, background=False) -> tuple[int, dict, bytes]:
         assert self._reader
         while True:
-            first = await asyncio.wait_for(self._reader.readexactly(1), 10)
+            # A speaker can receive RTP for the entire call without sending RTCP.
+            first = await self._reader.readexactly(1) if background else await asyncio.wait_for(self._reader.readexactly(1), 10)
             if first == b"$":
-                hdr = await self._reader.readexactly(3)
-                await self._reader.readexactly(struct.unpack(">H", hdr[1:3])[0])
+                hdr = await asyncio.wait_for(self._reader.readexactly(3), 10)
+                await asyncio.wait_for(self._reader.readexactly(struct.unpack(">H", hdr[1:3])[0]), 10)
                 continue
             head = first + await asyncio.wait_for(
                 self._reader.readuntil(b"\r\n\r\n"), 10
@@ -140,7 +141,7 @@ class RtspBackchannel:
             length = int(headers["content-length"])
             if not 0 <= length <= 65536:
                 raise ValueError("Invalid SDP length")
-            body = await self._reader.readexactly(length)
+            body = await asyncio.wait_for(self._reader.readexactly(length), 10)
         return status, headers, body
 
     async def _request(
@@ -173,7 +174,8 @@ class RtspBackchannel:
             return status, headers, body
         return status, headers, body
 
-    async def open(self) -> None:
+    async def describe(self) -> str | None:
+        """Return the track URL, an empty string for incompatible SDP, or None for a transient miss."""
         u = urlparse(self.url)
         port = u.port or 554
         self._reader, self._writer = await asyncio.wait_for(
@@ -183,19 +185,27 @@ class RtspBackchannel:
         status, headers, body = await self._request(
             "DESCRIBE", self.url, {"Require": REQUIRE, "Accept": "application/sdp"}
         )
+        if status in (404, 551):
+            return None
         if status != 200:
             raise RuntimeError(f"DESCRIBE failed: {status}")
         self._content_base = headers.get("content-base", self.url).rstrip("/")
         track = parse_sdp_backchannel(body.decode("latin-1"))
         if not track:
-            raise RuntimeError("no sendonly audio (backchannel) track in SDP")
+            return ""
         if track["payload_type"] != 0 or track["codec"].upper() not in ("", "PCMU/8000", "PCMU/8000/1"):
-            raise ValueError("Expected PCMU at 8000 Hz")
+            return ""
         self._pt = track["payload_type"]
         ctl = track["control"] or ""
         track_url = ctl if ctl.startswith("rtsp://") else f"{self._content_base}/{ctl.lstrip('/')}"
         if not ctl or any(c in self._content_base + track_url for c in "\r\n"):
-            raise ValueError("Invalid backchannel control")
+            return ""
+        return track_url
+
+    async def open(self) -> None:
+        track_url = await self.describe()
+        if not track_url:
+            raise ValueError("No compatible PCMU speaker")
         status, headers, _ = await self._request(
             "SETUP",
             track_url,
@@ -218,7 +228,7 @@ class RtspBackchannel:
     async def _drain_rx(self) -> None:
         try:
             while True:
-                await self._read_response()
+                await self._read_response(background=True)
         except Exception:
             self.ready = False
 
@@ -263,6 +273,25 @@ class Talkback(asyncio.DatagramProtocol):
         self.queue = asyncio.Queue(64)
         self.retry_at = 0
 
+    async def probe(self):
+        """DESCRIBE only. A timeout does not establish incompatibility."""
+        channel = RtspBackchannel(*self.rtsp)
+        try:
+            track = await asyncio.wait_for(channel.describe(), 5)
+            if track is None:
+                return None
+            supported = bool(track)
+            print("Speaker profile", "PCMU" if supported else "incompatible")
+            return supported
+        except PermissionError:
+            print("Speaker access denied")
+            return False
+        except (OSError, EOFError, ValueError, RuntimeError, IndexError):
+            print("Speaker profile unavailable, retry on Talk")
+            return None
+        finally:
+            await channel.close()
+
     async def configure(self, body):
         port = int(body.get("bindPort") or 7004)
         if body.get("enabled") in (False, 0):
@@ -282,8 +311,17 @@ class Talkback(asyncio.DatagramProtocol):
     def datagram_received(self, data, peer):
         if peer[0] != self.controller or time.monotonic() < self.retry_at:
             return
-        if not 7 <= len(data) <= 8192 or data[0] != 255 or data[1] & 0xf6 != 0xf0:
+        if not 7 <= len(data) <= 8192:
             return
+        # Validate the whole datagram before forwarding any bytes to FFmpeg.
+        pos = 0
+        while pos < len(data):
+            if pos + 7 > len(data) or data[pos] != 255 or data[pos+1] & 0xf6 != 0xf0:
+                return
+            size = int.from_bytes(data[pos+3:pos+6], "big") >> 5 & 8191
+            if size <= (7 if data[pos+1] & 1 else 9) or pos + size > len(data):
+                return
+            pos += size
         if not self.queue.full():
             self.queue.put_nowait(data)
         if self.task is None or self.task.done():
@@ -302,6 +340,7 @@ class Talkback(asyncio.DatagramProtocol):
 
     async def run(self):
         channel = RtspBackchannel(*self.rtsp)
+        finished = False
         proc = output = None
         try:
             await asyncio.wait_for(channel.open(), 6)
@@ -324,6 +363,7 @@ class Talkback(asyncio.DatagramProtocol):
             await asyncio.wait_for(output, 4)
             if await asyncio.wait_for(proc.wait(), 1):
                 raise ValueError("Invalid input audio")
+            finished = True
             print("Talkback finished")
         except Exception as exc:
             self.retry_at = time.monotonic() + (30 if isinstance(exc, PermissionError) else 4)
@@ -336,8 +376,12 @@ class Talkback(asyncio.DatagramProtocol):
                 proc.kill()
                 await proc.communicate()
             await channel.close()
-            while not self.queue.empty():
-                self.queue.get_nowait()
+            # A second press may arrive while the previous session drains.
+            if finished and self.transport and not self.queue.empty():
+                self.task = asyncio.create_task(self.run())
+            else:
+                while not self.queue.empty():
+                    self.queue.get_nowait()
 
     @staticmethod
     async def pump(channel, reader):

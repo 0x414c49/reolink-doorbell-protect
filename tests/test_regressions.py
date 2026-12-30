@@ -1,5 +1,6 @@
 """Offline bridge regressions. All CGI traffic stays on loopback."""
 import asyncio
+import events
 import struct
 import tempfile
 import time
@@ -138,6 +139,7 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_login_backoff(self):
         for code, detail, error in ((-5,"login reach max session",CameraError),
+                (-5,"login failed: login reach max session",CameraError),
                 (-8,"timeout",CameraError), (-12,"busy",CameraError), (-13,"busy",CameraError),
                 (-7,"session expired",CameraError), (-7,"password wrong",PermissionError)):
             self.cam._login_retry_at = 0
@@ -148,6 +150,74 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(CameraError):
                 await self.cam.events()
             self.assertEqual(len(self.calls), count+1)
+
+    async def test_cancelled_login(self):
+        started = asyncio.Event()
+        async def hold(*args):
+            started.set()
+            await asyncio.Event().wait()
+        await self.cam._ensure_session()
+        request = AsyncMock()
+        request.__aenter__.side_effect = hold
+        with patch.object(self.cam._session, "post", return_value=request) as login:
+            task = asyncio.create_task(self.cam._login())
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            with self.assertRaises(CameraError):
+                await self.cam._login()
+            self.assertEqual(login.call_count, 1)
+
+    async def test_cancel_before_login(self):
+        await self.cam._login()
+        self.cam._lease_deadline = 0
+        async with self.cam._json_lock:
+            for token in (self.cam._token, None):
+                self.cam._token = token
+                task = asyncio.create_task(self.cam._login())
+                await asyncio.sleep(.02)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertEqual(self.cam._login_retry_at, 0)
+        await self.cam._login()
+        self.assertEqual(self.calls, ["Login","Login"])
+
+    async def test_slow_poll_renewal(self):
+        await self.cam._login()
+        self.cam._lease_deadline = 0
+        post = self.cam._post
+        async def slow(cmd, *args):
+            await asyncio.sleep({"Logout":1, "Login":1.5}.get(cmd,0))
+            return await post(cmd,*args)
+        done = asyncio.Event()
+        poll = self.cam.events
+        async def sample():
+            result = await poll()
+            done.set()
+            return result
+        wait = asyncio.wait_for
+        with patch.object(self.cam, "_post", side_effect=slow), \
+             patch.object(self.cam, "events", side_effect=sample), \
+             patch.object(asyncio, "wait_for", wraps=wait) as waits:
+            task = asyncio.create_task(events.events(self.cam,self.settings,AsyncMock(),time.monotonic(),Mock()))
+            try:
+                await wait(done.wait(), 9)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            limits = [c.args[1] for c in waits.await_args_list if len(c.args)>1]
+            self.assertIn(8, limits)
+            self.assertIn(1.5, limits)
+        self.assertEqual(self.calls, ["Login","Logout","Login","GetEvents"])
+        self.assertEqual(self.cam._login_retry_at, 0)
+
+    async def test_explicit_setting_ack(self):
+        for result in ({}, {"value":None}, {"value":{}}, {"value":{"rspCode":400}}):
+            with patch.object(self.cam, "_request", return_value=result):
+                with self.assertRaises(CameraError):
+                    await self.cam.set("SetImage","Image",dict(channel=0,bright=1))
 
     async def test_renewal(self):
         await self.cam._login()
@@ -223,10 +293,10 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_masks_and_zones_end_to_end(self):
         s = Settings(self.cam, True, sync_masks=True, sync_zones=True)
-        # Masks: seed empty, apply 2 zones (1 normalized 0..1, 1 0..1000)
+        # Masks: seed empty, apply 2 zones (one coordinate scale)
         await s.handle("ChangeIspSettings", {"privacyZones": []})
         await s.handle("ChangeIspSettings", {"privacyZones": [
-            {"coordinates": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]]},
+            {"coordinates": [[0, 0], [500, 0], [500, 500], [0, 500]]},
             {"coord": [500, 500, 1000, 500, 1000, 1000, 500, 1000]},
         ]})
         self.assertEqual(self.values["Mask"]["enable"], 1)

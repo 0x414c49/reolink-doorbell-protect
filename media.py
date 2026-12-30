@@ -123,10 +123,19 @@ class Source:
             if (kind == 9 and body[0] & 15 != 7) or (kind == 8 and body[0] >> 4 != 10):
                 raise ValueError("Expected H.264 and AAC")
             if body[1] == 0:
+                if body != config.get(kind) and (kind in config or (kind == 8 and last[9] >= 0)):
+                    # Existing decoders need a fresh header/keyframe pair. This
+                    # also handles real AAC arriving after generated silence.
+                    for queue, origin in list(self.listeners.items()):
+                        if origin is not None:
+                            self.disconnect(queue)
                 config[kind] = body
             if body[1] != 1:
                 continue
             ms = int.from_bytes(header[7:8] + header[4:7], "big")
+            if ms + 1000 < last[kind]:
+                # Reopen the input and both tracks together on reset or wrap.
+                raise ValueError("FLV timestamp discontinuity")
             ms = max(ms, last[kind] + 1)
             last[kind] = ms
             keyframe = kind == 9 and body[0] == 0x17

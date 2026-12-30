@@ -52,7 +52,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
     async def test_motion(self):
         slot = dict(beginHour=0, beginMin=0, endHour=23, endMin=59, sensitivity=50)
         current = dict(channel=0, sens=[slot], newSens=dict(sensDef=50, sens=[]), scope={})
-        expected = dict(current, sens=[dict(slot, sensitivity=1)], newSens=dict(sensDef=1, sens=[]))
+        expected = dict(current, sens=[dict(slot, sensitivity=1)])
         self.camera.get.side_effect = [current, expected]
         for value in (0, 100):
             await self.bridge.handle("ChangeAnalyticsSettings", {"sensitivity": value})
@@ -69,12 +69,12 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         # With sync_masks=True: conservative bounding boxes + 0-zone disable + >4 refusal
         bridge = Settings(self.camera, True, sync_masks=True)
         base = dict(channel=0, enable=0, area=[])
-        expected_one = dict(channel=0, enable=1, area=[{
+        expected_one = dict(base, enable=1, area=[{
             "screen": {"width": 1024, "height": 768},
             "block": {"x": 102, "y": 153, "width": 308, "height": 231},
         }])
-        expected_clear = dict(channel=0, enable=0, area=[])
-        self.camera.get.side_effect = [base, expected_one, expected_one, expected_clear, expected_clear]
+        expected_clear = base
+        self.camera.get.side_effect = [base, expected_one, expected_one, expected_clear, expected_clear, expected_one]
 
         # Seed baseline (empty), then add 1 polygon
         await bridge.handle("ChangeIspSettings", {"privacyZones": []})
@@ -94,6 +94,13 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
             await bridge.handle("ChangeIspSettings", {"privacyZones": five})
         self.assertEqual(self.camera.set.await_count, 2)
         self.assertEqual(bridge.seen[("Mask", "polygons")], ())
+
+        await bridge.handle("ChangeIspSettings", {"privacyZones": [
+            {"coord": [100, 200, 400, 200, 400, 500, 100, 500]}
+        ]})
+        self.assertEqual(self.camera.set.await_count, 3)
+        self.camera.set.assert_awaited_with("SetMask", "Mask", expected_one)
+        self.assertTrue(bridge.seen[("Mask", "polygons")])
 
     async def test_motion_zones_opt_in_rasterize(self):
         bridge = Settings(self.camera, True, sync_zones=True)

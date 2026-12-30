@@ -5,7 +5,10 @@ set -eu
 cd "$(dirname "$0")"
 image=reolink-doorbell-protect:local
 platform=""
-if [ -n "${PLATFORM:-}" ]; then platform="--platform=$PLATFORM"; fi
+if [ -n "${PLATFORM:-}" ]; then
+    platform="--platform=$PLATFORM"
+    image="$image-${PLATFORM##*/}"
+fi
 docker compose --env-file .env.example config -q
 docker build $platform -q -t "$image" .
 docker build $platform -q --target tests -t "$image-tests" .
@@ -18,4 +21,4 @@ docker run --rm $platform --network none --read-only --cap-drop ALL --cap-add NE
     -v "$PWD/tests/test_talkback.py:/app/test_talkback.py:ro" \
     -v "$PWD/tests/test_bridge.py:/app/test_bridge.py:ro" \
     -e PYTHONPATH=/fake --entrypoint sh "$image-tests" \
-    -ec 'python3 -m unittest test_settings test_regressions && python3 test_talkback.py && PATH=/usr/bin:$PATH python3 test_bridge.py'
+    -ec 'python3 -m unittest test_settings test_regressions test_phase1 && python3 test_talkback.py && PATH=/usr/bin:$PATH python3 test_bridge.py'

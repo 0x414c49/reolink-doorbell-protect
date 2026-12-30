@@ -33,7 +33,7 @@ def authenticated(header, method, uri, nonce):
     return fields.get("response") == digest(f"{first}:{nonce}:{last}")
 
 
-async def session(reader, writer, initial=None):
+async def session(reader, writer, initial=None, sustained=False):
     audio = bytearray()
     previous = None
     played = False
@@ -51,6 +51,10 @@ async def session(reader, writer, initial=None):
                 assert timestamp == (previous[1] + previous[2]) & 0xffffffff
             previous = seq, timestamp, len(packet) - 12
             audio.extend(packet[12:])
+            if sustained and len(audio) == 15*8000:
+                # After 15 seconds of inbound silence, interleave a receiver report.
+                writer.write(bytes.fromhex("2403000880c9000100000001"))
+                await writer.drain()
             continue
 
         lines = (initial or first + await reader.readuntil(b"\r\n\r\n")).decode().strip().split("\r\n")
@@ -82,6 +86,8 @@ async def session(reader, writer, initial=None):
                       f"Content-Length: {len(body)}\r\n\r\n{body}").encode())
         await writer.drain()
         if method == "TEARDOWN" and status == "200 OK":
+            if sustained:
+                assert len(audio) >= 30*8000
             assert previous and len(audio) % 1024 == 0
             assert audio.endswith(b"\xff" * 16)
             assert len(set(audio)) > 16
@@ -106,7 +112,7 @@ async def run():
     async def accept(reader, writer):
         connections.append(writer)
         try:
-            await session(reader, writer)
+            await session(reader, writer, sustained=True)
         except Exception as exc:
             done.set_exception(exc)
         else:
@@ -124,7 +130,7 @@ async def run():
             for address in ("127.0.7.4", CONTROLLER):
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
                     sender.bind((address, 0))
-                    for packet in packets:
+                    for packet in packets * (67 if address == CONTROLLER else 1):
                         sender.sendto(packet, (BRIDGE, 7004))
                         await asyncio.sleep(1024/22050)
                 if address != CONTROLLER:
@@ -133,7 +139,7 @@ async def run():
             assert len(connections) == 1
         finally:
             await tb.close()
-    print("PASS talkback source filtering, Digest, PCMU timestamps and idle teardown")
+    print("PASS talkback source filtering, Digest, 30s PCMU, quiet RTSP and RTCP, timestamps and idle teardown")
 
 
 if __name__ == "__main__":

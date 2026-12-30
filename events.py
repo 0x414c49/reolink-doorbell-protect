@@ -42,10 +42,10 @@ def frame(kind, start, track, edge, mono, size):
     return data
 
 
-def read(field):
+def read(field, *, motion=False):
     if not isinstance(field,dict):
         return None
-    support, alarm = field.get("support"), field.get("alarm_state")
+    support, alarm = field.get("support", 1 if motion else None), field.get("alarm_state")
     if any(type(x) is not int or x not in (0,1) for x in (support,alarm)):
         return None
     return bool(support and alarm)
@@ -58,7 +58,7 @@ async def events(camera, settings, reply, boot, pictures):
     while True:
         t = time.monotonic()
         try:
-            v = await asyncio.wait_for(camera.events(), 4)
+            v = await asyncio.wait_for(camera.events(), 8)
             if not isinstance(v,dict):
                 raise ValueError
             if failed:
@@ -84,7 +84,7 @@ async def events(camera, settings, reply, boot, pictures):
             ai = {}
         for kind, field in (("person",ai.get("people")), ("vehicle",ai.get("vehicle")),
                             ("animal",ai.get("dog_cat")), ("motion",v.get("md"))):
-            value = read(field)
+            value = read(field, motion=kind == "motion")
             if value is not None:
                 seen[kind] = now
             disabled = kind not in settings.allowed

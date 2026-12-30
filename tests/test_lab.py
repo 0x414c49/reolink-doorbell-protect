@@ -1,4 +1,5 @@
 """Adapt the embedded camera fixture to FFmpeg's RTSP OPTIONS handshake."""
+import asyncio
 import inspect
 import textwrap
 
@@ -15,6 +16,9 @@ class Camera(lab.Camera):
             try:
                 await test_talkback.session(reader, writer, first)
                 self.talked = True
+            except asyncio.IncompleteReadError:
+                # A read-only DESCRIBE probe closes before SETUP.
+                pass
             finally:
                 writer.close()
         else:

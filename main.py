@@ -169,11 +169,11 @@ async def pair(tls):
     print("Pairing token stored, management listener closed")
     return TOKEN.read_text()
 
-def hello(token):
+def hello(token, features):
     return dict(adoptionCode=token,connectionHost=HOST,connectionSecurePort=7442,
         cameraName=NAME,name=NAME,model=MODEL,lensmodel=MODEL,ip=IP,mac=MAC,
         hwaddr=bytes.fromhex(MAC).hex(":"),hwrev=19,sysid=SYSID,platform=PLATFORM,
-        firmwareBuild=BUILD,fwVersion=FW,semver="v"+FW,features=FLAGS,
+        firmwareBuild=BUILD,fwVersion=FW,semver="v"+FW,features=features,
         isDoorbellSeries=True,isGen5s=True,protocolVersion=67,rebootTimeoutSec=30,
         upgradeTimeoutSec=150,idleTime=100,totalLoad=0.1,uptime=max(1,int(time.monotonic()-BOOT)))
 
@@ -184,6 +184,8 @@ class Pictures:
         self.camera = camera
         self.cached = None
         self.at = 0
+        self.latest = None
+        self.completed = 0
 
     async def take(self):
         try:
@@ -206,7 +208,7 @@ class Pictures:
             self.at = time.monotonic()
             self.cached = asyncio.create_task(self.take())
 
-    async def upload(self,session,tls,payload):
+    async def upload(self,session,tls,payload,requested):
         uri = payload.get("uri","")
         u = urlsplit(uri)
         if (u.scheme != "https" or u.hostname != HOST or u.username is not None
@@ -215,7 +217,11 @@ class Pictures:
         if payload.get("what") not in ("snapshot", None) and self.cached and time.monotonic()-self.at < 120:
             image = await self.cached
         else:
-            image = await self.take()
+            # Concurrent requests can share a capture, but each gets its own upload.
+            if requested > self.completed:
+                self.latest = await self.take()
+                self.completed = time.monotonic()
+            image = self.latest
         if not image:
             return
         form = aiohttp.FormData()
@@ -226,14 +232,14 @@ class Pictures:
             print("Snapshot HTTP",resp.status)
 
 
-async def control(session,tls,token,camera):
+async def control(session,tls,token,camera,talk,speaker):
     adopted = (STATE/"adopted").exists()
     headers = {"Host":HOST,"Origin":"http://ws_camera_proto_secure_transfer",
         "Pragma":"no-cache","Cache-Control":"no-cache","Connection":"close, Upgrade",
         "adopted":str(adopted).lower(),"camera-mac":MAC,"camera-model":hex(SYSID),"camera-ip":IP,
         "camera-firmware":FW,"x-guid":GUID,"device-id":str(uuid.uuid5(uuid.NAMESPACE_DNS,MAC))}
     streams = Streams(HOST,SOURCE,USER,PASSWORD,int(os.getenv("RTSP_PORT","554")))
-    talk = Talkback(IP,HOST,SOURCE,USER,PASSWORD,int(os.getenv("RTSP_PORT","554")))
+    features = dict(FLAGS, speaker=speaker, hasSpeaker=speaker)
     seq = 0
     writes = asyncio.Queue(32)
     snapshots = asyncio.Queue(8)
@@ -246,10 +252,10 @@ async def control(session,tls,token,camera):
     pictures = Pictures(camera)
     async def worker(queue):
         while True:
-            fn, body, msg_id = await queue.get()
+            fn, body, msg_id, requested = await queue.get()
             try:
                 if fn == "GetRequest":
-                    await pictures.upload(session,tls,body)
+                    await pictures.upload(session,tls,body,requested)
                 else:
                     await settings.handle(fn,body)
             except Exception as exc:
@@ -275,8 +281,8 @@ async def control(session,tls,token,camera):
                     headers=headers,protocols=('secure_transfer',),ssl=tls,heartbeat=25,max_msg_size=2000000) as ws:
             print("Control connected")
             print("Sending camera hello")
-            await reply("ubnt_avclient_hello",hello("" if adopted else token))
-            if TALKBACK:
+            await reply("ubnt_avclient_hello",hello("" if adopted else token,features))
+            if speaker:
                 try:
                     await talk.configure({})
                 except OSError:
@@ -298,7 +304,7 @@ async def control(session,tls,token,camera):
                 if fn == "ubnt_avclient_paramAgreement":
                     if not adopted:
                         save(STATE/"adopted","paired")
-                    data = dict(authToken=token,features=FLAGS)
+                    data = dict(authToken=token,features=features)
                 elif fn == "ubnt_avclient_time":
                     fn = "ubnt_avclient_paramAgreement"
                     data = dict(monotonicMs=int((time.monotonic()-BOOT)*1000),
@@ -307,7 +313,7 @@ async def control(session,tls,token,camera):
                     data = await streams.configure(body.get("video") or {})
                 elif fn == "ChangeTalkbackSettings":
                     data = {}
-                    if TALKBACK:
+                    if speaker:
                         try:
                             await talk.configure(body)
                             data = body
@@ -322,8 +328,12 @@ async def control(session,tls,token,camera):
                     data = await settings.handle(fn,body)
                 elif fn in ("GetRequest","ChangeSoundLedSettings","ChangeIspSettings","ChangeAnalyticsSettings"):
                     queue = snapshots if fn == "GetRequest" else writes
-                    await queue.put((fn,body,msg["messageId"]))
-                    continue
+                    try:
+                        queue.put_nowait((fn,body,msg["messageId"],time.monotonic()))
+                        continue
+                    except asyncio.QueueFull:
+                        print("Camera queue full", fn)
+                        data = {"error": "busy"}
                 elif msg.get("responseExpected"):
                     data = {}
                 else:
@@ -374,10 +384,14 @@ async def main():
 async def serve(tls,token,camera):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None,sock_connect=8)) as session:
         delay = 1
+        verified = False
         while True:
             started = time.monotonic()
             try:
-                await control(session,tls,token,camera)
+                talk = Talkback(IP,HOST,SOURCE,USER,PASSWORD,int(os.getenv("RTSP_PORT","554")))
+                profile = verified or (TALKBACK and await talk.probe())
+                verified = profile is True
+                await control(session,tls,token,camera,talk,profile is not False)
             except Exception as exc:
                 print("Control error",type(exc).__name__)
             delay = 1 if time.monotonic()-started > 30 else min(30,delay*2)

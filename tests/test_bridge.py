@@ -18,6 +18,8 @@ class Doorbell(Camera):
 
     async def cgi(self, req):
         cmd = req.query["cmd"]
+        if cmd in ("GetImage","Snap") and hasattr(self, "gate"):
+            await self.gate.wait()
         if cmd not in ("GetImage","SetImage"):
             return await super().cgi(req)
         assert req.query["token"] == SESSION
@@ -146,6 +148,26 @@ async def run(folder):
         await until(lambda:k.talked,12,"speaker playback and teardown")
         assert len(c.media[7550][-1].audio())>before
         print("PASS negotiated talkback while camera audio continued")
+
+        k.gate = asyncio.Event()
+        before = len(c.uploads)
+        captured = k.snaps
+        snaps = [asyncio.create_task(ask()) for _ in range(12)]
+        writes = [asyncio.create_task(c.ask("ChangeIspSettings", {"brightness":n})) for n in range(40)]
+        try:
+            await asyncio.sleep(.1)
+            reply = await c.ask("NetworkStatus", timeout=2)
+            assert reply["payload"]["connectionState"] == 2
+        finally:
+            k.gate.set()
+        snap_results = [r["payload"] for r in await asyncio.gather(*snaps)]
+        write_results = [r["payload"] for r in await asyncio.gather(*writes)]
+        assert {"error":"busy"} in snap_results and {"error":"busy"} in write_results
+        assert len(c.uploads)-before == snap_results.count({})
+        assert k.snaps == captured+1
+        accepted = [r["brightness"] for r in write_results if "brightness" in r]
+        assert k.writes[3:] == [round(n*255/100) for n in accepted]
+        print("PASS saturated queues, status while blocked, ordered accepted edits and explicit busy replies")
         await stop()
         c.connected.clear()
         p,task = await start(use_env=True)

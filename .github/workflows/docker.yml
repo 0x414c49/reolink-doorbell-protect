@@ -15,8 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run offline Docker test suite
-        run: sh check
+      - uses: docker/setup-qemu-action@v3
+      - name: Run offline Docker tests on AMD64
+        run: PLATFORM=linux/amd64 sh check
+      - name: Run offline Docker tests on ARM64
+        run: PLATFORM=linux/arm64 sh check
 
   publish:
     needs: test

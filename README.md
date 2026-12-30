@@ -89,7 +89,8 @@ REOLINK_PASSWORD_FILE=/path/to/secret \
 
 - `TALKBACK=true` is the default. Keep it enabled before adoption.
 - Allow `NVR_HOST` to reach the container on `UDP 7004` (or the negotiated port).
-- Only ADTS AAC input is supported. Opus is rejected.
+- The bridge checks the RTSP substream for a PCMU speaker before the Protect hello. A transient timeout allows another attempt when you press Talk. A confirmed incompatible profile or denied account disables talkback for that connection.
+- Send one complete ADTS AAC frame per datagram. Opus is unsupported.
 - `CAMERA_CONTROL=false` does not disable two-way audio.
 
 ## Settings Sync (Protect → Camera)
@@ -100,8 +101,8 @@ REOLINK_PASSWORD_FILE=/path/to/secret \
 | Brightness, contrast, saturation, hue, sharpness | `GetImage` / `SetImage` (`0–100` → `0–255`) | `CAMERA_CONTROL=true` |
 | IR Auto / Off | `GetIrLights` / `SetIrLights` | `CAMERA_CONTROL=true` |
 | Doorbell face LED | `GetPowerLed` / `SetPowerLed` | `CAMERA_CONTROL=true` |
-| Motion sensitivity | `GetMdAlarm` / `SetMdAlarm` (inverted, single schedule) | `CAMERA_CONTROL=true` |
-| Privacy masks | `GetMask` / `SetMask` (bounding boxes, max 4, refuses > 4) | `CAMERA_CONTROL=true`, `SYNC_MASKS=true` |
+| Motion sensitivity | `GetMdAlarm` / `SetMdAlarm` (inverted, active modern or single full-day legacy mode) | `CAMERA_CONTROL=true` |
+| Privacy masks | `GetMask` / `SetMask` (up to four rectangles, 1024 × 768 default for an empty list) | `CAMERA_CONTROL=true`, `SYNC_MASKS=true` |
 | Motion zones | `GetMdAlarm` / `SetMdAlarm` (polygon union to grid) | `CAMERA_CONTROL=true`, `SYNC_ZONES=true` |
 
 See [docs/settings.md](docs/settings.md) for safety rules and verification steps.
